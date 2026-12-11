@@ -19,6 +19,11 @@ DUCKDUCKGO_HTML_URL = "https://html.duckduckgo.com/html/"
 _last_rate_limited_at: float = 0.0
 RATE_LIMIT_COOLDOWN = 300  # seconds to pause web_search after a 202
 
+# Circuit breaker: Firecrawl returns 410 Gone once the endpoint/key is
+# retired.  Without this, every deep_scrape pays a doomed request before
+# falling back to HTTP.
+_firecrawl_dead: bool = False
+
 
 def _rate_limited() -> bool:
     """Check if we're in a rate-limit cooldown window."""
@@ -113,9 +118,20 @@ def deep_scrape(url: str, max_length: int = 8000) -> dict[str, Any]:
         A dict with keys ``url``, ``markdown``, ``source`` (``firecrawl`` or
         ``http_fallback``), and optionally ``metadata`` or ``error``.
     """
-    if settings.firecrawl_api_key:
+    global _firecrawl_dead
+    if settings.firecrawl_api_key and not _firecrawl_dead:
         try:
             return _firecrawl_scrape(url, max_length)
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code in (401, 403, 404, 410, 451):
+                _firecrawl_dead = True
+                log.warning(
+                    "Firecrawl disabled for this run — endpoint rejected the key "
+                    "(HTTP %s). Using HTTP fallback from here on.",
+                    exc.response.status_code,
+                )
+            else:
+                log.warning("Firecrawl scrape failed for %s: %s — falling back to HTTP", url, exc)
         except Exception as exc:
             log.warning("Firecrawl scrape failed for %s: %s — falling back to HTTP", url, exc)
 

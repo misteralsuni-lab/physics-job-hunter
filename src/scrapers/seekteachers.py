@@ -68,7 +68,11 @@ class SeekTeachersScraper(BaseScraper):
             return set()
 
     def scrape(self, search_terms: list[str] | None = None) -> list[dict]:
-        countries = self._discover_countries()
+        try:
+            countries = self._discover_countries()
+        except Exception as exc:
+            log.warning("[seekteachers] country discovery failed (%s) — skipping board", exc)
+            return []
         if not countries:
             log.warning("[seekteachers] country discovery yielded nothing — possible DOM drift")
             return []
@@ -126,7 +130,10 @@ class SeekTeachersScraper(BaseScraper):
                     )
                     active.discard(country_id)
                     stopped_at[country_id] = f"page {page_num} failed: {type(exc).__name__}"
-                    break
+                    # `break` exited the whole round-robin loop, so one failed
+                    # page ended every remaining country too.  `continue`
+                    # lets the other countries carry on.
+                    continue
                 total_pages += 1
                 pages_done[country_id] += 1
 

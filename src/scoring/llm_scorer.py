@@ -422,19 +422,53 @@ class LLMScorer:
             model = self.GROQ_MODELS[0]
             return self._call_groq(model, prompt)
         if name == "nvidia" and self.NVIDIA_MODELS:
-            model = self.NVIDIA_MODELS[0]
-            return self._call_nvidia(model, prompt)
+            # Probe the whole chain, not just the first model.  The previous
+            # implementation probed NVIDIA_MODELS[0] only; when NVIDIA retired
+            # nemotron-3-super-120b-a12b (HTTP 410), validation pronounced the
+            # entire provider dead and cached that verdict for 24h — even
+            # though the backup model answered normally.
+            last_exc: httpx.HTTPStatusError | None = None
+            for model in self.NVIDIA_MODELS:
+                try:
+                    result = self._call_nvidia(model, prompt)
+                except httpx.HTTPStatusError as exc:
+                    if exc.response.status_code in self._CONFIG_INVALID_STATUS:
+                        log.warning(
+                            "  ! NVIDIA model %s unavailable (HTTP %s) — trying next",
+                            model, exc.response.status_code,
+                        )
+                        last_exc = exc
+                        continue
+                    raise
+                if result is not None:
+                    return result
+                # The model answered but produced nothing usable — transient,
+                # not a key/endpoint failure.
+                return None
+            if last_exc is not None:
+                raise last_exc
+            return None
         if name == "openrouter":
             model = settings.openrouter_model
             return self._call_openrouter(model, prompt)
         if name == "opencode_zen":
+            last_exc = None
             for m in self.OPENCODE_MODELS:
-                result = self._call_opencode_zen(m, prompt)
+                try:
+                    result = self._call_opencode_zen(m, prompt)
+                except httpx.HTTPStatusError as exc:
+                    if exc.response.status_code in self._CONFIG_INVALID_STATUS:
+                        last_exc = exc
+                        continue
+                    raise
                 if result is not None:
                     return result
+                return None
+            if last_exc is not None:
+                raise last_exc
             return None
         if name == "gemini":
-            return self._call_gemini("gemini-2.5-flash", prompt)
+            return self._call_gemini(settings.gemini_model, prompt)
         return None
 
     def _probe_verdict(self, name: str, prompt: str) -> tuple[str, int | None]:
@@ -632,8 +666,12 @@ class LLMScorer:
                         status = ""
                         if isinstance(e, httpx.HTTPStatusError):
                             status = f" HTTP {e.response.status_code}"
-                            # Non-retryable HTTP errors — move to next model
-                            if e.response.status_code in (401, 404):
+                            # Non-retryable HTTP errors — move to next model.
+                            # 410/451 included: a retired or legally blocked
+                            # model never becomes available on a retry, and
+                            # the old 3-attempt backoff burned up to a minute
+                            # per job after NVIDIA retired its primary model.
+                            if e.response.status_code in (401, 403, 404, 410, 451):
                                 log.warning(
                                     "[PIPELINE] Provider: %s | Model: %s | Result: Fail (%s%s) | Attempt: %d — not retrying",
                                     provider_name, model, e.__class__.__name__, status,
@@ -795,9 +833,10 @@ class LLMScorer:
                    extra_body: dict | None = None) -> dict | None:
         """Single HTTP POST to an OpenAI-compatible chat completions endpoint.
 
-        Returns parsed JSON dict on success, or None on hard error (401/404)
-        or JSON extraction failure.  Raises on retryable errors (429, 5xx,
-        timeouts) so ``_try_models`` can retry.
+        Returns parsed JSON dict on success, or None when the body carries no
+        usable JSON.  Raises ``httpx.HTTPStatusError`` on hard errors
+        (401/403/404/410/451) and on retryable ones (429, 5xx) so
+        ``_try_models`` can rotate to the next model or retry.
         """
         body: dict = {
             "model": model,
@@ -818,11 +857,17 @@ class LLMScorer:
             timeout=timeout,
         )
 
-        # Hard errors — no retry
-        if resp.status_code in (401, 404):
+        # Hard errors — no retry.  Raise rather than return None so provider
+        # validation can classify the key/endpoint as CONFIG_INVALID and
+        # cache it, instead of treating silence as a transient hiccup and
+        # re-probing a dead provider on every run.
+        if resp.status_code in (401, 403, 404, 410, 451):
             log.warning("[CONFIG_INVALID] Model %r at %s rejected (HTTP %s)",
                         model, url, resp.status_code)
-            return None
+            raise httpx.HTTPStatusError(
+                f"{model} rejected (HTTP {resp.status_code})",
+                request=resp.request, response=resp,
+            )
 
         # Retryable errors — raise to trigger tenacity
         resp.raise_for_status()
@@ -1001,7 +1046,7 @@ class LLMScorer:
     def _call_gemini(self, model: str, prompt: str) -> dict | None:
         """Single Gemini API call.  Returns parsed dict or None."""
         resp = httpx.post(
-            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+            f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
             headers={"x-goog-api-key": settings.gemini_api_key},
             json={
                 "contents": [{"role": "user", "parts": [{"text": prompt}]}],
@@ -1013,6 +1058,14 @@ class LLMScorer:
             },
             timeout=30,
         )
+        if resp.status_code in (401, 403, 404, 410, 451):
+            # Surface a dead key/endpoint as an HTTP error so validation can
+            # cache it as CONFIG_INVALID instead of silently returning None
+            # (which validation treats as a transient hiccup and re-probes
+            # on every run).
+            raise httpx.HTTPStatusError(
+                f"Gemini {resp.status_code}", request=resp.request, response=resp
+            )
         if resp.status_code == 429:
             raise httpx.HTTPStatusError("Gemini 429", request=resp.request, response=resp)
         if resp.status_code != 200:
@@ -1034,14 +1087,14 @@ class LLMScorer:
 
     def _score_via_gemini(self, prompt: str) -> dict | None:
         return self._try_models(
-            "gemini", prompt, ["gemini-2.5-flash"], self._call_gemini,
+            "gemini", prompt, [settings.gemini_model], self._call_gemini,
         )
 
     def _batch_score_via_gemini(self, prompt: str, expected: int) -> list[dict] | None:
         """Batch scoring via Gemini (single call, multi-job response)."""
         try:
             resp = httpx.post(
-                "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+                f"https://generativelanguage.googleapis.com/v1beta/models/{settings.gemini_model}:generateContent",
                 headers={"x-goog-api-key": settings.gemini_api_key},
                 json={
                     "contents": [{"role": "user", "parts": [{"text": prompt}]}],

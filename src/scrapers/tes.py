@@ -1,8 +1,13 @@
 import json
+import logging
 import re
 from urllib.parse import quote
 
+from bs4 import BeautifulSoup
+
 from src.scrapers.base import BaseScraper
+
+log = logging.getLogger(__name__)
 
 
 # TES ``displayLocation`` is a free-form "Town, Region" / "City, Country"
@@ -66,6 +71,35 @@ class TESScraper(BaseScraper):
     BASE_URL = "https://www.tes.com"
 
     MAX_PAGES = 20
+
+    def fetch(self, path: str) -> BeautifulSoup:
+        """Fetch through curl_cffi's Chrome TLS fingerprint.
+
+        TES now fronts the search with a JavaScript "Client Challenge" and
+        serves it to plain httpx as a 200, so the parser sees zero jobs and
+        no ``__NEXT_DATA__``.  The challenge is fingerprint-based: the same
+        URL returns the real page when the TLS/HTTP2 handshake looks like
+        Chrome, no JS execution required.
+        """
+        try:
+            from curl_cffi import requests as curl_requests  # type: ignore[import-not-found]
+        except ImportError:
+            return super().fetch(path)
+
+        url = self.absolute_url(path)
+        try:
+            resp = curl_requests.get(
+                url, impersonate="chrome136", timeout=40, allow_redirects=True,
+            )
+            resp.raise_for_status()
+        except Exception as exc:
+            log.warning("[tes] curl_cffi fetch failed (%s) — falling back to httpx", exc)
+            return super().fetch(path)
+
+        if "Client Challenge" in resp.text[:4000]:
+            log.warning("[tes] client challenge persisted — falling back to httpx")
+            return super().fetch(path)
+        return BeautifulSoup(resp.text, "lxml")
 
     def scrape(self, search_terms: list[str]) -> list[dict]:
         all_jobs = []

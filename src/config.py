@@ -12,9 +12,10 @@ class Settings(BaseSettings):
     scorer_provider: Literal["opencode_zen", "gemini", "nvidia", "openrouter"] = "opencode_zen"
     scorer_fallback: Literal["opencode_zen", "gemini", "nvidia", "openrouter"] = "gemini"
     vision_extractor: Literal["opencode_zen", "gemini", "nvidia", "openrouter"] = "nvidia"
+    gemini_model: str = "gemini-2.5-flash"
     nvidia_model: str = "nvidia/nemotron-3-super-120b-a12b"
     nvidia_backup_model: str = "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"
-    openrouter_model: str = "google/gemma-4-31b-it:free"
+    openrouter_model: str = "stealth/tinsel-alpha"
     groq_model: str = "openai/gpt-oss-120b"
 
     supabase_url: str = ""

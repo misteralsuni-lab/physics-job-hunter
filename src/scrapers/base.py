@@ -58,10 +58,10 @@ class BaseScraper(ABC):
     def fetch_with_retry(self, path: str, attempts: int = FETCH_ATTEMPTS):
         """``fetch`` with retries on transient network failures.
 
-        Raises the last error if every attempt fails.  Catches only
-        transport-level problems (timeouts, connection resets) — an HTTP
-        error status still propagates immediately, since a 404 will not
-        become a 200 on the fifth try.
+        Raises the last error if every attempt fails.  Retries transport-level
+        problems (timeouts, connection resets) and the transient HTTP statuses
+        (429, 500, 502, 503, 504); a 4xx such as 404 still propagates
+        immediately, since it will not become a 200 on the fifth try.
 
         DNS failures (``socket.gaierror`` → ``httpx.ConnectError``, a
         ``TransportError``) are retried too: a measured ~30s resolver
@@ -73,6 +73,20 @@ class BaseScraper(ABC):
         for attempt in range(1, attempts + 1):
             try:
                 return self.fetch(path)
+            except httpx.HTTPStatusError as e:
+                if e.response.status_code not in (429, 500, 502, 503, 504):
+                    raise
+                last = e
+                if attempt < attempts:
+                    retry_after = e.response.headers.get("Retry-After", "")
+                    wait = float(retry_after) if retry_after.isdigit() else min(
+                        FETCH_BACKOFF * (2 ** (attempt - 1)), FETCH_BACKOFF_CAP
+                    )
+                    log.warning(
+                        "[%s] %s — HTTP %s, retrying in %.1fs",
+                        self.SOURCE_NAME, path, e.response.status_code, wait,
+                    )
+                    time.sleep(wait)
             except (httpx.TimeoutException, httpx.TransportError) as e:
                 last = e
                 if attempt < attempts:

@@ -44,6 +44,7 @@ data/campaign_pe_central_europe/
 data/campaign_pe_central_europe_cambridge/
 data/prospects.db
 data/dedup.db
+data/pipeline.lock
 data/job_cache/
 data/local_job_db.json
 

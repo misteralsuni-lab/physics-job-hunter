@@ -370,7 +370,7 @@ class LLMClient:
     def _call_gemini(self, prompt: str, max_tokens: int, temperature: float) -> str | None:
         try:
             resp = httpx.post(
-                "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+                f"https://generativelanguage.googleapis.com/v1beta/models/{settings.gemini_model}:generateContent",
                 headers={"x-goog-api-key": settings.gemini_api_key},
                 json={
                     "contents": [{"role": "user", "parts": [{"text": prompt}]}],

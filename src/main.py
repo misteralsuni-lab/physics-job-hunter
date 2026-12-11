@@ -1,4 +1,5 @@
 import argparse
+import fcntl
 import logging
 import os
 import re
@@ -66,15 +67,15 @@ log = logging.getLogger("job-hunter")
 
 CORE_KEYWORDS = {"physics", "edexcel", "pearson", "igcse", "a-level"}
 
-# Jobs mentioning these exam boards or curricula are definitively
-# out-of-scope for an Edexcel/IGCSE/A-Level Physics specialist.
+# Board/curriculum markers that remain a hard pre-filter rejection.
+# Deliberately narrow: only unambiguous out-of-scope boards stay here;
+# Cambridge/IB/AQA/AP now reach the scorer, which weighs curriculum fit.
 _EXCLUDED_EXAM_BOARDS = frozenset({
-    "cambridge", "cie", "aqa", "oxford aqa", "ib",
-    "international baccalaureate", "ocr",
-    # US curriculum indicators — we don't teach these.
-    "american curriculum", "common core", "ccss", "ngss",
-    "advanced placement", "ap ", "ap,", "ap.",
-    "texas essential knowledge", "teks",
+    # "cie" and "ib" used to sit here, but they are substrings of "science"
+    # and "flexible": any listing tagged subject ["Physics", "Science"] was
+    # rejected before it reached the scorer.  Board preference is a scoring
+    # judgement, not a substring pre-filter.
+    "ocr", "texas essential knowledge", "teks",
 })
 
 # Jobs containing these phrases are definitively out-of-scope for a
@@ -110,9 +111,12 @@ _NON_TEACHER_ROLES = frozenset({
     # "Physics Technician — Colfe's School" surprise)
     "technician", "lab technician", "science technician",
     "stem technician", "physics lab", "physics laboratory",
-    # Management / non-teaching roles
-    "director of", "head of department", "head of physics",
-    "manager", "coordinator", "administrator",
+    # Management / non-teaching roles.  "head of physics" and "coordinator"
+    # were removed: a Head of Physics is a teaching post the operator wants
+    # to see, and subject co-ordinators usually carry a timetable.  The LLM
+    # rubric can down-weight a pure management role; the pre-filter should
+    # not hide it.
+    "director of", "manager", "administrator",
     # Higher-ed / non-target-school roles
     "lecturer", "university", "researcher", "postdoc", "professor",
     # "TA" / stand-alone abbreviations (substring " ta " or leading "ta ")
@@ -457,7 +461,42 @@ def send_notifications(jobs: list[dict], db: SupabaseClient | None = None, campa
         sig_store.record_signatures(top_jobs, [j.get("url", "") for j in top_jobs])
 
 
+def _acquire_pipeline_lock():
+    """Non-blocking exclusive lock so two runs cannot alert concurrently.
+
+    The scheduler and a manual ``python3 -m src.main`` can overlap.  Both
+    fetch the same unnotified rows before either marks them notified, so
+    the signature gate does not fire and every job is alerted twice.  The
+    lock is released by the process exit even on a crash, so a killed run
+    cannot wedge the scheduler.
+    """
+    os.makedirs("data", exist_ok=True)
+    handle = open("data/pipeline.lock", "w")
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        handle.close()
+        return None
+    handle.write(str(os.getpid()))
+    handle.flush()
+    return handle
+
+
 def run_pipeline(force_notify: bool = False) -> dict:
+    lock = _acquire_pipeline_lock()
+    if lock is None:
+        log.warning(
+            "Another pipeline run is already active — exiting to avoid duplicate alerts"
+        )
+        return {"new": 0, "scored": 0, "elapsed": 0.0}
+    try:
+        return _run_pipeline_inner(force_notify)
+    finally:
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        lock.close()
+
+
+def _run_pipeline_inner(force_notify: bool = False) -> dict:
     start = datetime.now()
     log.info("=" * 50)
     log.info("Physics Job Hunter — Pipeline Start")

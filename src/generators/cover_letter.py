@@ -21,14 +21,15 @@ JOB DETAILS:
 RESEARCH BRIEF:
 {research_brief}
 
-APPLICANT PROFILE:
-{profile}
+APPLICANT PROFILE (GROUND TRUTH — DO NOT INVENT OR ALTER FACTS):
+{profile_json}
 
-CANDIDATE: Mahmoud altaher Alsini — B.Sc. Engineering Science, University of Tripoli (2021), completing PGCEi at Liverpool John Moores University, 4+ years teaching Physics and Mathematics internationally, expertise in Pearson Edexcel IGCSE (4PH1) and A-Level curricula, pedagogical focus on Cognitive Load Theory and Assessment for Learning.
+NON-NEGOTIABLE FACTUAL CONSTRAINTS:
+{constraints}
 
 FORMAT:
-- Address: "Dear Hiring Manager"
-- Closing: "Yours faithfully," followed by "Mahmoud altaher Alsini"
+- Address: "Dear Hiring Manager,"
+- Closing: "Yours faithfully," followed by "{full_name}"
 
 CRITICAL CONSTRAINTS:
 1. LENGTH CEILING: Maximum 300 words.
@@ -37,6 +38,7 @@ CRITICAL CONSTRAINTS:
 4. OPENING HOOK: Follow the recommended_angle in the research brief for the opening paragraph.
 5. Weave qualifications naturally — do not list them mechanically.
 6. NO DATES: Strictly exclude specific accreditation dates or timelines. Focus on your active PGCEi pedagogical alignment, mechanical engineering background, and the institution facts — do not mention year of graduation unless the job explicitly requires it.
+7. NEVER mention visa sponsorship, housing allowance, salary expectations, or notice period in the outreach email body.
 
 Output the letter text directly. No preamble, no commentary, no markdown."""
 
@@ -49,10 +51,11 @@ SCHOOL / PROSPECT:
 RESEARCH BRIEF:
 {research_brief}
 
-APPLICANT PROFILE:
-{profile}
+APPLICANT PROFILE (GROUND TRUTH — DO NOT INVENT OR ALTER FACTS):
+{profile_json}
 
-CANDIDATE: Mahmoud Alsini — B.Sc. Engineering Science, University of Tripoli (2020), completing PGCEi at Liverpool John Moores University, 4+ years teaching Physics and Mathematics internationally, expertise in Pearson Edexcel IGCSE (4PH1) and A-Level curricula, pedagogical focus on Cognitive Load Theory and Assessment for Learning.
+NON-NEGOTIABLE FACTUAL CONSTRAINTS:
+{constraints}
 
 CONTEXT — SPECULATIVE OUTREACH (no live vacancy):
 Mahmoud is building an entry pathway into the Central European international-school market. He has a relative in Dresden and will be visiting Dresden and the nearby city next month. This email is NOT an application for a posted vacancy.
@@ -60,60 +63,83 @@ Mahmoud is building an entry pathway into the Central European international-sch
 FORMAT:
 - Subject line: short, professional.
 - Greeting: "Dear Admissions / HR Team" or "Dear Head of Science".
-- Closing: "Yours faithfully," followed by "Mahmoud Alsini".
+- Closing: "Yours faithfully," followed by "{full_name}".
 
 CRITICAL CONSTRAINTS:
 1. LENGTH CEILING: Maximum 300 words.
 2. NO CLICHES: strictly ban generic filler phrases.
 3. ANCHORING: Reference 2-3 specific, unique facts about the school from the RESEARCH BRIEF (e.g. its Edexcel/Physics offering, campus, recent news). If the brief is empty, anchor on the school's stated curriculum from the prospect details.
 4. SPECULATIVE FRAMING (mandatory):
-   - Introduce Mahmoud's Pearson Edexcel IGCSE/A-Level Physics & Maths specialism.
+   - Introduce Mahmoud's Pearson Edexcel IGCSE/A-Level Physics specialism.
    - State he will be visiting Dresden and the nearby city next month (he has a relative there).
-   - Propose a brief meeting, informal interview, or demo lesson in case a Physics/Maths position opens in the near future.
+   - Propose a brief meeting, informal interview, or demo lesson in case a Physics position opens in the near future.
    - Note his CV is attached (CV_Mahmoud_Alsini.html).
    - Do NOT say "I am applying for the vacancy of X" or imply a posted job exists.
 5. Weave qualifications naturally.
+6. NEVER mention visa sponsorship, housing allowance, salary expectations, or notice period in the email body.
 
 Output the email text directly. No preamble, no commentary, no markdown."""
 
 
+def _sanitize_profile_for_letter(profile: dict[str, Any]) -> dict[str, Any]:
+    """Strip internal scoring/logistics preferences before sending to the LLM.
+
+    These fields are pipeline metadata, not biographical facts.  Left in the
+    prompt, the model occasionally wove them into the email body ("I require
+    visa sponsorship"), which is exactly what the outreach must never say.
+    Contact details are also removed: they belong in the CV header, not in a
+    model prompt.
+    """
+    excluded = {
+        "min_salary_usd",
+        "visa_sponsorship_required",
+        "housing_allowance_preferred",
+        "leadership_opportunities",
+        "notice_period",
+        "phone",
+        "email",
+        "linkedin",
+        "facts_constraints",
+    }
+    return {k: v for k, v in profile.items() if k not in excluded}
+
+
 def _generate_fallback_letter(job: dict[str, Any], profile: dict[str, Any]) -> str:
     """Generate a structured cover letter from a template when no LLM is available."""
-    title = job.get("title", "the advertised position")
-    school = job.get("school", "your school")
+    title = (job.get("title") or "").strip() or "the advertised position"
+    school = (job.get("school") or "").strip() or "your school"
+    full_name = profile.get("full_name") or "Mahmoud Alsini"
 
     return f"""Dear Hiring Manager,
 
-I am writing to express my strong interest in the {title} position at {school}. With over four years of experience teaching Physics and Mathematics across international curricula, I am confident that my background and pedagogical approach align closely with the requirements of this role.
+I am writing to express my strong interest in the {title} position at {school}. With over three years of full-time international school experience teaching Physics and Science, I am confident that my subject expertise and classroom practice align closely with your department's needs.
 
-I hold a B.Sc. in Engineering Science from the University of Tripoli (2021) and am currently completing my PGCEi at Liverpool John Moores University. This combination of subject-specific depth and professional teaching qualification enables me to bridge theoretical physics with evidence-informed classroom practice — an approach I refer to as "Applied Mastery."
+I currently teach IGCSE Physics and Savvas Experience Physics at South Mediterranean School, following three years teaching Pearson Edexcel IGCSE (4PH1) and A-Level Physics at Vision International School. I hold a BSc in Mechanical Engineering from the University of Tripoli and have completed all academic modules for the PGCEi at Liverpool John Moores University (formal conferral scheduled for March 2027).
 
-Throughout my teaching career, I have developed deep expertise in the Pearson Edexcel IGCSE (4PH1 linear specification) and A-Level curricula. I am skilled at preparing students for external examinations while fostering genuine scientific curiosity and critical thinking.
+Alongside my classroom teaching, I am developing an interactive Physics learning platform (https://eduvle.vercel.app/) to support conceptual mastery and formative assessment. My lessons are grounded in Cognitive Load Theory, Assessment for Learning, and practical scientific inquiry.
 
-My classroom practice is grounded in Cognitive Load Theory and Assessment for Learning. I design instruction that respects the architecture of working memory, uses targeted formative assessment to identify gaps, and adapts my teaching in real time to ensure every student progresses. These strategies have proven particularly effective in helping students master complex topics in Physics.
+I would welcome the opportunity to discuss how my teaching experience and engineering background can contribute to your Science department.
 
-I would welcome the opportunity to discuss how my experience and educational philosophy can contribute to the continued success of your Science department.
-
-        Yours faithfully,
-        Mahmoud altaher Alsini
-        """
+Yours faithfully,
+{full_name}"""
 
 
 def _generate_fallback_speculative_email(prospect: dict[str, Any], profile: dict[str, Any]) -> str:
     """Template speculative outreach email when no LLM is available."""
     school = prospect.get("school_name", "your school")
     location = prospect.get("location", "your region")
-    offerings = ", ".join(prospect.get("pearson_offerings", []) or ["Edexcel Physics and Mathematics"])
+    offerings = ", ".join(prospect.get("pearson_offerings", []) or ["Edexcel Physics"])
+    full_name = profile.get("full_name") or "Mahmoud Alsini"
     return f"""Dear Admissions / HR Team,
 
-I am writing to introduce myself as a Pearson Edexcel Physics and Mathematics specialist, in case a teaching position opens at {school} in the near future. I hold a B.Sc. in Engineering Science from the University of Tripoli (2020) and am currently completing my PGCEi at Liverpool John Moores University, with over four years of international experience across the Pearson Edexcel IGCSE (4PH1) and A-Level curricula.
+I am writing to introduce myself as a Pearson Edexcel Physics specialist, in case a teaching position opens at {school} in the near future. I hold a BSc in Mechanical Engineering from the University of Tripoli and have completed all academic modules for the PGCEi at Liverpool John Moores University, with over three years of full-time international school experience across the Pearson Edexcel IGCSE (4PH1) and A-Level curricula.
 
 I understand {school} offers {offerings}, and I would welcome the chance to contribute to your Science department's continued success. My classroom practice is grounded in Cognitive Load Theory and Assessment for Learning, and I design instruction that respects the architecture of working memory while fostering genuine scientific curiosity.
 
 I will be visiting Dresden and the nearby city next month, as I have a relative there, and would be glad to arrange a brief meeting, informal interview, or demo lesson at your convenience. My CV is attached for your reference (CV_Mahmoud_Alsini.html).
 
 Yours faithfully,
-Mahmoud Alsini
+{full_name}
 """
 
 
@@ -320,7 +346,7 @@ class CoverLetterGenerator:
     def _call_gemini(self, prompt: str) -> str | None:
         try:
             resp = httpx.post(
-                "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+                f"https://generativelanguage.googleapis.com/v1beta/models/{settings.gemini_model}:generateContent",
                 headers={"x-goog-api-key": settings.gemini_api_key},
                 json={"contents": [{"parts": [{"text": prompt}]}]},
                 timeout=120,
@@ -517,17 +543,28 @@ class CoverLetterGenerator:
         provider_name, fn = self._llm_provider  # type: ignore[misc]
 
         if fn is not None:
+            safe_profile = _sanitize_profile_for_letter(self.profile)
+            constraints_list = self.profile.get("facts_constraints", [])
+            constraints_text = "\n".join(f"- {c}" for c in constraints_list) or (
+                "- Stick strictly to facts in APPLICANT PROFILE."
+            )
+            full_name = self.profile.get("full_name") or "Mahmoud Alsini"
+
             if speculative:
                 prompt = SPECULATIVE_EMAIL_PROMPT.format(
                     job=json.dumps(self._prospect_text(job), indent=2, default=str),
                     research_brief=json.dumps(job.get("research_brief") or {}, indent=2, default=str),
-                    profile=json.dumps(self.profile, indent=2, default=str),
+                    profile_json=json.dumps(safe_profile, indent=2, default=str),
+                    constraints=constraints_text,
+                    full_name=full_name,
                 )
             else:
                 prompt = COVER_LETTER_PROMPT.format(
                     job=json.dumps(job, indent=2, default=str),
                     research_brief=json.dumps(job.get("research_brief") or {}, indent=2, default=str),
-                    profile=json.dumps(self.profile, indent=2, default=str),
+                    profile_json=json.dumps(safe_profile, indent=2, default=str),
+                    constraints=constraints_text,
+                    full_name=full_name,
                 )
                 if campaign is not None:
                     lane = job.get("lane", "")
@@ -627,15 +664,17 @@ class CoverLetterGenerator:
         base = Path(out_dir) if out_dir else Path("data/cover_letters")
         base.mkdir(parents=True, exist_ok=True)
 
-        school = self._sanitise_filename(job.get("school_name") or job.get("school", "unknown_school"))
-        title = self._sanitise_filename(job.get("title") or job.get("school_name", "unknown_role"))
+        raw_school = (job.get("school_name") or job.get("school") or "").strip() or "Unknown School"
+        raw_title = (job.get("title") or job.get("school_name") or "").strip() or "Physics Teacher"
+        school = self._sanitise_filename(raw_school) or "unknown_school"
+        title = self._sanitise_filename(raw_title) or "unknown_role"
         filename = f"{school}__{title}__{source}.md"
         filepath = base / filename
 
         header_lines = [
-            f"# Outreach Email — {job.get('school_name', job.get('title', 'Unknown'))}\n",
+            f"# Outreach Email — {raw_school if raw_school != 'Unknown School' else raw_title}\n",
             "",
-            f"- **School:** {job.get('school_name', job.get('school', 'Unknown'))}",
+            f"- **School:** {raw_school}",
         ]
         if job.get("location"):
             header_lines.append(f"- **Location:** {job['location']}")

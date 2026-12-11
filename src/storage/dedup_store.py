@@ -41,7 +41,15 @@ def job_signature(job: dict[str, Any]) -> str:
     def norm(value: str) -> str:
         return _NORM_RE.sub(" ", (value or "").lower()).strip()
 
-    raw = f"{norm(job.get('school', ''))}|{norm(job.get('title', ''))}|{norm(job.get('country', ''))}"
+    school = norm(job.get("school", ""))
+    if not school:
+        # SeekTeachers and BSOteachers often omit the school on the listing.
+        # With an empty school every physics role in the same country hashed
+        # identically, so the first one notified muted the rest for the whole
+        # re-post window.  Fall back to location + URL: still stable for the
+        # same listing, distinct across different ones.
+        school = f"{norm(job.get('location', ''))}|{norm(job.get('url', ''))}"
+    raw = f"{school}|{norm(job.get('title', ''))}|{norm(job.get('country', ''))}"
     return hashlib.md5(raw.encode("utf-8")).hexdigest()
 
 

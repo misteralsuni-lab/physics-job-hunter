@@ -15,7 +15,15 @@ class BSOTeachersScraper(BaseScraper):
 
         for page_num in range(1, 4):
             path = f"/jobs.aspx?page={page_num}" if page_num > 1 else "/jobs.aspx"
-            soup = self.fetch_with_retry(path)
+            try:
+                soup = self.fetch_with_retry(path)
+            except Exception as exc:
+                log.warning(
+                    "[bsoteachers] page %s failed (%s) — stopping pagination",
+                    page_num, exc,
+                )
+                break
+
             jobs = self._extract_jobs(soup)
 
             if not jobs:
@@ -23,6 +31,7 @@ class BSOTeachersScraper(BaseScraper):
                     "[bsoteachers] 0 job cards on page %s — possible Firefish DOM drift",
                     page_num,
                 )
+                break
 
             for j in jobs:
                 url = j.get("url", "")

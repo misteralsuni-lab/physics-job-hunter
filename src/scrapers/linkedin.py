@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import random
 import re
 import time
 from pathlib import Path
@@ -20,7 +21,8 @@ from src.scrapers.base import BaseScraper
 log = logging.getLogger(__name__)
 
 _PROFILE_PATH = Path(__file__).resolve().parents[2] / "data" / "profile.json"
-_POLITE_DELAY = 1.0
+_POLITE_DELAY_MIN = 2.5
+_POLITE_DELAY_MAX = 4.5
 
 
 def _target_countries() -> list[str]:
@@ -122,7 +124,7 @@ class LinkedInScraper(BaseScraper):
                     j["source"] = "linkedin"
                     all_jobs.append(j)
             if index < len(queries) - 1:
-                time.sleep(_POLITE_DELAY)
+                time.sleep(random.uniform(_POLITE_DELAY_MIN, _POLITE_DELAY_MAX))
 
         return all_jobs
 
@@ -144,16 +146,31 @@ class LinkedInScraper(BaseScraper):
             for attempt in range(1, 4):
                 try:
                     candidate = curl_requests.get(  # type: ignore[arg-type]
-                        url, impersonate="chrome120", timeout=30
+                        url, impersonate="chrome124", timeout=30
                     )
+                    if candidate.status_code in (403, 999):
+                        # 999 is LinkedIn's non-standard "request denied".
+                        # Retrying only deepens the block, so abandon this
+                        # query and let the next one run after the jittered
+                        # delay.
+                        log.warning(
+                            "LinkedIn blocked request (HTTP %s) for %r in %r — skipping",
+                            candidate.status_code, query, location,
+                        )
+                        return jobs
+                    if candidate.status_code == 429:
+                        wait = 15 * attempt + random.uniform(1, 5)
+                        log.warning("LinkedIn rate-limited (429) — backing off %.1fs", wait)
+                        time.sleep(wait)
+                        continue
                     candidate.raise_for_status()
                     resp = candidate
                     break
                 except Exception as exc:
                     if attempt < 3:
-                        wait = 2 * attempt
+                        wait = 4 * attempt + random.uniform(0.5, 2.0)
                         log.warning(
-                            "LinkedIn request failed (attempt %d/3): %s — retrying in %ds",
+                            "LinkedIn request failed (attempt %d/3): %s — retrying in %.1fs",
                             attempt, exc, wait,
                         )
                         time.sleep(wait)
