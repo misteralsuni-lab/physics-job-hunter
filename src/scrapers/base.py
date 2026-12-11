@@ -1,5 +1,4 @@
 import logging
-import re
 import time
 from abc import ABC, abstractmethod
 from urllib.parse import urljoin
@@ -78,10 +77,13 @@ class BaseScraper(ABC):
                     raise
                 last = e
                 if attempt < attempts:
-                    retry_after = e.response.headers.get("Retry-After", "")
-                    wait = float(retry_after) if retry_after.isdigit() else min(
-                        FETCH_BACKOFF * (2 ** (attempt - 1)), FETCH_BACKOFF_CAP
-                    )
+                    retry_after = (e.response.headers.get("Retry-After") or "").strip()
+                    if retry_after.isdigit():
+                        wait = min(float(retry_after), FETCH_BACKOFF_CAP)
+                    else:
+                        wait = min(
+                            FETCH_BACKOFF * (2 ** (attempt - 1)), FETCH_BACKOFF_CAP
+                        )
                     log.warning(
                         "[%s] %s — HTTP %s, retrying in %.1fs",
                         self.SOURCE_NAME, path, e.response.status_code, wait,

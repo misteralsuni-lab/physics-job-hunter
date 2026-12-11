@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import random
 import re
 import time
@@ -281,7 +280,7 @@ class LinkedInScraper(BaseScraper):
             curricula.append("IGCSE")
         if "a-level" in t or "a level" in t:
             curricula.append("A-Level")
-        if "ib" in t:
+        if re.search(r"\bib\b", t) or "international baccalaureate" in t:
             curricula.append("IB")
         if "gcse" in t and "igcse" not in t:
             curricula.append("GCSE")

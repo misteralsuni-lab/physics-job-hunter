@@ -23,12 +23,22 @@ API_BASE = "https://api.telegram.org/bot{token}"
 _HTMLESC_RE = re.compile(r'[&<>"]')
 
 
-def _esc(text: str) -> str:
+def _esc(text: Any) -> str:
     """Escape &, <, >, " for safe interpolation into Telegram HTML."""
+    if text is None:
+        return ""
     return _HTMLESC_RE.sub(
         lambda m: {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[m.group()],
-        text,
+        str(text),
     )
+
+
+def _format_curriculum(value: Any) -> str:
+    if isinstance(value, str):
+        return value
+    if isinstance(value, (list, tuple)):
+        return ", ".join(str(v) for v in value if v)
+    return ""
 
 
 def _send_message(chat_id: str, text: str) -> bool:
@@ -103,16 +113,21 @@ def send_telegram_alert(
     sent = 0
 
     for job in jobs:
-        score = job.get("score", 0)
-        title = job.get("title", "Unknown")
-        school = job.get("school", "Unknown")
-        country = job.get("country", "Unknown")
-        url = job.get("url", "")
-        salary = job.get("salary_range", "")
-        curriculum = ", ".join(job.get("curriculum", []))
+        score = job.get("score") or 0
+        title = job.get("title") or "Unknown"
+        school = job.get("school") or "Unknown"
+        country = job.get("country") or "Unknown"
+        url = job.get("url") or ""
+        salary = job.get("salary_range") or ""
+        curriculum = _format_curriculum(job.get("curriculum"))
 
         has_cover = url in paths
-        reasoning = job.get("scoring_reasoning", "") or job.get("reasoning", "")
+        reasoning = (
+            job.get("scoring_reasoning")
+            or job.get("score_reasoning")
+            or job.get("reasoning")
+            or ""
+        )
         message = (
             f"🎯 <b>{_esc(title)}</b>\n"
             f"🏫 {_esc(school)}\n"

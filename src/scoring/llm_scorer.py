@@ -4,8 +4,8 @@ import re
 import sqlite3
 import threading
 import time
-from dataclasses import dataclass, field
-from datetime import datetime, date
+from dataclasses import dataclass
+from datetime import datetime, date, timezone
 from pathlib import Path
 from typing import Any, Callable
 
@@ -135,6 +135,7 @@ class ProviderHealth:
         # same thread").  Allow cross-thread use and serialise access with
         # ``self._lock`` — the statements are tiny, so contention is nil.
         self._lock = threading.Lock()
+        Path(db_path).parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(
             str(db_path), check_same_thread=False, timeout=10
         )
@@ -159,7 +160,10 @@ class ProviderHealth:
             return None
         verdict, checked_at = row
         try:
-            age = datetime.now() - datetime.fromisoformat(checked_at)
+            checked_dt = datetime.fromisoformat(checked_at)
+            if checked_dt.tzinfo is None:
+                checked_dt = checked_dt.replace(tzinfo=timezone.utc)
+            age = datetime.now(timezone.utc) - checked_dt
         except (TypeError, ValueError):
             return None
         if age.total_seconds() > self.VALIDITY_SECS:
@@ -500,6 +504,8 @@ class LLMScorer:
             status = exc.response.status_code
             if status in self._CONFIG_INVALID_STATUS:
                 return "config_invalid", status
+            if status == 400 and self._is_gemini_invalid_key(exc.response):
+                return "config_invalid", status
             # 429 / 5xx — rate limited or upstream trouble.
             return "transient", status
         except (httpx.TimeoutException, httpx.TransportError) as exc:
@@ -671,7 +677,7 @@ class LLMScorer:
                             # model never becomes available on a retry, and
                             # the old 3-attempt backoff burned up to a minute
                             # per job after NVIDIA retired its primary model.
-                            if e.response.status_code in (401, 403, 404, 410, 451):
+                            if e.response.status_code in self._CONFIG_INVALID_STATUS or (e.response.status_code == 400 and self._is_gemini_invalid_key(e.response)):
                                 log.warning(
                                     "[PIPELINE] Provider: %s | Model: %s | Result: Fail (%s%s) | Attempt: %d — not retrying",
                                     provider_name, model, e.__class__.__name__, status,
@@ -719,13 +725,15 @@ class LLMScorer:
                 result = cfg.single_fn(prompt)
                 if result is not None:
                     self._registry.record_success(cfg.name)
-                    score, mods = self._apply_modifiers(result.get("score", 0), job)
+                    score, mods = self._apply_modifiers(int(result.get("score") or 0), job)
                     result["score"] = score
                     if mods:
                         existing = result.get("reasoning", "")
                         result["reasoning"] = (f"{existing} | {'; '.join(mods)}"
                                                if existing else "; ".join(mods))
                     return result
+                log.warning("%s returned no score — cooling down and cascading", cfg.name)
+                self._registry.record_failure(cfg.name)
             except Exception as e:
                 log.warning("%s score failed: %s — cascading to next provider", cfg.name, e)
                 self._registry.record_failure(cfg.name)
@@ -756,19 +764,29 @@ class LLMScorer:
             scored = self._try_batch(chunk)
             if scored is None:
                 scored = [self.score(j) for j in chunk]
-            elif len(scored) != len(chunk):
-                # Defence in depth: no provider may shorten the list, even
-                # one that returns an array of the *wrong* length rather than
-                # a bare object.  Backfill the missing tail individually so a
-                # short response can never leave a job permanently unscored
-                # (that bug stranded jobs at score=null forever, because the
-                # caller zipped the results against the chunk).
-                log.warning(
-                    "Batch returned %d result(s) for a chunk of %d — backfilling %d individually",
-                    len(scored), len(chunk), len(chunk) - len(scored),
-                )
-                for i in range(len(scored), len(chunk)):
-                    scored.append(self.score(chunk[i]))
+            else:
+                # Apply the same Easy-Apply / deadline modifiers as single score()
+                # to every batch-scored item before backfilling any missing tail.
+                batch_len = min(len(scored), len(chunk))
+                for i in range(batch_len):
+                    item = scored[i]
+                    if isinstance(item, dict):
+                        mod_score, mods = self._apply_modifiers(int(item.get("score") or 0), chunk[i])
+                        item["score"] = mod_score
+                        if mods:
+                            existing = item.get("reasoning", "")
+                            item["reasoning"] = (
+                                f"{existing} | {'; '.join(mods)}" if existing else "; ".join(mods)
+                            )
+                if len(scored) < len(chunk):
+                    # Defence in depth: backfill any missing tail individually
+                    # so a short response never leaves a job permanently unscored.
+                    log.warning(
+                        "Batch returned %d result(s) for a chunk of %d — backfilling %d individually",
+                        len(scored), len(chunk), len(chunk) - len(scored),
+                    )
+                    for i in range(len(scored), len(chunk)):
+                        scored.append(self.score(chunk[i]))
 
             results.extend(scored)
 
@@ -873,7 +891,7 @@ class LLMScorer:
         resp.raise_for_status()
 
         # Parse content
-        content = resp.json()["choices"][0]["message"]["content"].strip()
+        content = (resp.json()["choices"][0]["message"].get("content") or "").strip()
         json_str = self._extract_json(content)
         if json_str is None:
             cleaned = content.removeprefix("```json").removesuffix("```").strip()
@@ -913,7 +931,7 @@ class LLMScorer:
                 },
                 timeout=60,
             )
-            if resp.status_code in (401, 404):
+            if resp.status_code in self._CONFIG_INVALID_STATUS:
                 log.warning("[CONFIG_INVALID] Groq batch rejected (HTTP %s)", resp.status_code)
                 return None
             resp.raise_for_status()
@@ -1010,7 +1028,7 @@ class LLMScorer:
                 },
                 timeout=30,
             )
-            if resp.status_code in (401, 404):
+            if resp.status_code in self._CONFIG_INVALID_STATUS:
                 log.warning("[CONFIG_INVALID] OpenRouter batch rejected (HTTP %s)", resp.status_code)
                 return None
             resp.raise_for_status()
@@ -1043,6 +1061,11 @@ class LLMScorer:
     #  Provider: Gemini
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _is_gemini_invalid_key(resp: httpx.Response) -> bool:
+        body = (resp.text or "").lower()
+        return "api_key_invalid" in body or "api key not valid" in body
+
     def _call_gemini(self, model: str, prompt: str) -> dict | None:
         """Single Gemini API call.  Returns parsed dict or None."""
         resp = httpx.post(
@@ -1058,11 +1081,14 @@ class LLMScorer:
             },
             timeout=30,
         )
-        if resp.status_code in (401, 403, 404, 410, 451):
+        if resp.status_code in self._CONFIG_INVALID_STATUS or (
+            resp.status_code == 400 and self._is_gemini_invalid_key(resp)
+        ):
             # Surface a dead key/endpoint as an HTTP error so validation can
             # cache it as CONFIG_INVALID instead of silently returning None
             # (which validation treats as a transient hiccup and re-probes
-            # on every run).
+            # on every run).  Gemini returns HTTP 400 API_KEY_INVALID for
+            # invalid/revoked keys rather than 401/403.
             raise httpx.HTTPStatusError(
                 f"Gemini {resp.status_code}", request=resp.request, response=resp
             )
@@ -1187,7 +1213,7 @@ class LLMScorer:
                     },
                     timeout=120,
                 )
-                if resp.status_code in (401, 404):
+                if resp.status_code in self._CONFIG_INVALID_STATUS:
                     log.warning("[CONFIG_INVALID] OpenCode Zen batch model %r rejected (HTTP %s) — trying next",
                                 model, resp.status_code)
                     last_err = RuntimeError(f"HTTP {resp.status_code}")

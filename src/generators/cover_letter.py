@@ -114,7 +114,7 @@ def _generate_fallback_letter(job: dict[str, Any], profile: dict[str, Any]) -> s
 
 I am writing to express my strong interest in the {title} position at {school}. With over three years of full-time international school experience teaching Physics and Science, I am confident that my subject expertise and classroom practice align closely with your department's needs.
 
-I currently teach IGCSE Physics and Savvas Experience Physics at South Mediterranean School, following three years teaching Pearson Edexcel IGCSE (4PH1) and A-Level Physics at Vision International School. I hold a BSc in Mechanical Engineering from the University of Tripoli and have completed all academic modules for the PGCEi at Liverpool John Moores University (formal conferral scheduled for March 2027).
+I currently teach IGCSE Physics and Savvas Experience Physics at South Mediterranean School, following three years teaching Pearson Edexcel IGCSE (4PH1) and A-Level Physics at Vision International School. I hold a BSc in Mechanical Engineering from the University of Tripoli and have completed all academic modules for the PGCEi at Liverpool John Moores University.
 
 Alongside my classroom teaching, I am developing an interactive Physics learning platform (https://eduvle.vercel.app/) to support conceptual mastery and formative assessment. My lessons are grounded in Cognitive Load Theory, Assessment for Learning, and practical scientific inquiry.
 
@@ -127,7 +127,6 @@ Yours faithfully,
 def _generate_fallback_speculative_email(prospect: dict[str, Any], profile: dict[str, Any]) -> str:
     """Template speculative outreach email when no LLM is available."""
     school = prospect.get("school_name", "your school")
-    location = prospect.get("location", "your region")
     offerings = ", ".join(prospect.get("pearson_offerings", []) or ["Edexcel Physics"])
     full_name = profile.get("full_name") or "Mahmoud Alsini"
     return f"""Dear Admissions / HR Team,
@@ -311,7 +310,7 @@ class CoverLetterGenerator:
                     },
                     timeout=120,
                 )
-                if resp.status_code in (401, 404):
+                if resp.status_code in (401, 403, 404, 410, 451):
                     log.warning("OpenCode model %r failed (HTTP %s) — opencode_zen is being removed from cascade", model, resp.status_code)
                     continue
                 resp.raise_for_status()
@@ -359,6 +358,8 @@ class CoverLetterGenerator:
 
     def _call_nvidia(self, prompt: str) -> str | None:
         for model in (settings.nvidia_model, settings.nvidia_backup_model):
+            if not model:
+                continue
             try:
                 resp = httpx.post(
                     "https://integrate.api.nvidia.com/v1/chat/completions",
@@ -374,7 +375,7 @@ class CoverLetterGenerator:
                     },
                     timeout=120,
                 )
-                if resp.status_code in (401, 404):
+                if resp.status_code in (401, 403, 404, 410, 451):
                     log.warning("NVIDIA model %r failed (HTTP %s) — trying backup", model, resp.status_code)
                     continue
                 resp.raise_for_status()
@@ -487,7 +488,7 @@ class CoverLetterGenerator:
                 letters.append(result.strip() if result else "")
                 time.sleep(5)
 
-            letters = [l for l in letters if l]
+            letters = [letter for letter in letters if letter]
             if len(letters) < 2:
                 log.warning("Evaluation loop: too few successful generations, retrying...")
                 continue
@@ -689,8 +690,8 @@ class CoverLetterGenerator:
         if job.get("distance_km") is not None:
             header_lines.append(f"- **Distance from Dresden:** {job['distance_km']} km")
         if job.get("category_f"):
-            header_lines.append(f"- **Category F (live vacancy detected):** Yes")
-        reasoning = job.get("scoring_reasoning") or job.get("reasoning") or ""
+            header_lines.append("- **Category F (live vacancy detected):** Yes")
+        reasoning = job.get("scoring_reasoning") or job.get("score_reasoning") or job.get("reasoning") or ""
         if reasoning:
             header_lines.append(f"- **Why this score:** {reasoning}")
         if job.get("evidence_urls"):

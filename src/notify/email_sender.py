@@ -1,4 +1,5 @@
 from datetime import date
+import html as html_lib
 from typing import Any
 import logging
 import smtplib
@@ -11,17 +12,27 @@ from src.config import settings
 log = logging.getLogger("job-hunter")
 
 
+def _fmt_curriculum(value: Any) -> str:
+    if isinstance(value, str):
+        return value
+    if isinstance(value, (list, tuple)):
+        return ", ".join(str(v) for v in value if v)
+    return ""
+
+
 def _build_digest_html(jobs: list[dict[str, Any]]) -> str:
+    def esc(v: Any) -> str:
+        return html_lib.escape(str(v or ""), quote=True)
     rows = "".join(
         f"""
         <tr>
-            <td><a href="{j.get("url", "#")}">{j.get("title", "Unknown")}</a></td>
-            <td>{j.get("school", "")}</td>
-            <td>{j.get("country", "")}</td>
-            <td>{", ".join(j.get("curriculum", []))}</td>
-            <td>{j.get("salary_range", "")}</td>
-            <td><strong>{j.get("score", "N/A")}</strong></td>
-            <td><em>{j.get("scoring_reasoning", "") or j.get("reasoning", "") or ""}</em></td>
+            <td><a href="{esc(j.get("url") or "#")}">{esc(j.get("title") or "Unknown")}</a></td>
+            <td>{esc(j.get("school"))}</td>
+            <td>{esc(j.get("country"))}</td>
+            <td>{esc(_fmt_curriculum(j.get("curriculum")))}</td>
+            <td>{esc(j.get("salary_range"))}</td>
+            <td><strong>{esc(j.get("score") if j.get("score") is not None else "N/A")}</strong></td>
+            <td><em>{esc(j.get("scoring_reasoning") or j.get("score_reasoning") or j.get("reasoning"))}</em></td>
         </tr>
         """
         for j in jobs

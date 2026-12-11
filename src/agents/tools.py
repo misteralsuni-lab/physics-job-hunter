@@ -1,4 +1,3 @@
-import json
 import logging
 import time
 from typing import Any
@@ -28,6 +27,8 @@ _firecrawl_dead: bool = False
 def _rate_limited() -> bool:
     """Check if we're in a rate-limit cooldown window."""
     global _last_rate_limited_at
+    if _last_rate_limited_at <= 0:
+        return False
     return (time.monotonic() - _last_rate_limited_at) < RATE_LIMIT_COOLDOWN
 
 

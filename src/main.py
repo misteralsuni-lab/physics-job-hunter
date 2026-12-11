@@ -77,6 +77,9 @@ _EXCLUDED_EXAM_BOARDS = frozenset({
     # judgement, not a substring pre-filter.
     "ocr", "texas essential knowledge", "teks",
 })
+_EXCLUDED_EXAM_BOARD_PATTERNS = tuple(
+    re.compile(rf"\b{re.escape(board)}\b") for board in sorted(_EXCLUDED_EXAM_BOARDS)
+)
 
 # Jobs containing these phrases are definitively out-of-scope for a
 # Physics / Maths / Science teacher.
@@ -141,8 +144,8 @@ def _is_relevant(job: dict, campaign: dict | None = None) -> bool:
     # In campaign mode the adjacent lane (Cambridge/IB) is intentionally
     # allowed through the pre-filter, so this guard is skipped.
     if campaign is None:
-        for phrase in _EXCLUDED_EXAM_BOARDS:
-            if phrase in combined:
+        for pattern in _EXCLUDED_EXAM_BOARD_PATTERNS:
+            if pattern.search(combined):
                 return False
 
     # Reject out-of-scope roles (gender restrictions, wrong subject area).
@@ -302,10 +305,11 @@ def run_scrapers() -> list[dict]:
     all_jobs = []
     for scraper in scrapers:
         try:
-            log.info("Running %s scraper...", scraper.SOURCE_NAME)
-            jobs = scraper.run()
-            all_jobs.extend(jobs)
-            log.info("  → %d jobs from %s", len(jobs), scraper.SOURCE_NAME)
+            with scraper:
+                log.info("Running %s scraper...", scraper.SOURCE_NAME)
+                jobs = scraper.run()
+                all_jobs.extend(jobs)
+                log.info("  → %d jobs from %s", len(jobs), scraper.SOURCE_NAME)
         except Exception as e:
             log.error("  ✗ %s failed: %s", scraper.SOURCE_NAME, e)
     return all_jobs
@@ -370,7 +374,7 @@ def score_jobs_from_db(db: SupabaseClient, scorer: LLMScorer) -> int:
 
 def send_notifications(jobs: list[dict], db: SupabaseClient | None = None, campaign: dict | None = None,
                        ignore_signatures: bool = False) -> None:
-    top_jobs = [j for j in jobs if j.get("score", 0) >= settings.notify_score_threshold]
+    top_jobs = [j for j in jobs if (j.get("score") or 0) >= settings.notify_score_threshold]
     if not top_jobs:
         log.info("No top-scoring jobs to notify")
         return
@@ -381,8 +385,24 @@ def send_notifications(jobs: list[dict], db: SupabaseClient | None = None, campa
     # alert is gated.  ``ignore_signatures`` bypasses this entirely, which is
     # what --force-notify and --resend-muted need; without it both flags were
     # no-ops, because the signature gate ran before either could take effect.
+    owns_sig_store = db is None
     sig_store = db._dedup if db is not None else DedupStore()
+    try:
+        _send_notifications_inner(
+            top_jobs, db, sig_store, campaign=campaign, ignore_signatures=ignore_signatures
+        )
+    finally:
+        if owns_sig_store:
+            sig_store.close()
 
+
+def _send_notifications_inner(
+    top_jobs: list[dict],
+    db: SupabaseClient | None,
+    sig_store: DedupStore,
+    campaign: dict | None = None,
+    ignore_signatures: bool = False,
+) -> None:
     if not ignore_signatures and sig_store.signature_count() == 0 and db is not None:
         try:
             sig_store.backfill_signatures(db.get_notified_jobs())
@@ -393,8 +413,15 @@ def send_notifications(jobs: list[dict], db: SupabaseClient | None = None, campa
         log.info("Signature dedup bypassed — %d job(s) eligible for alert", len(top_jobs))
     else:
         unique_jobs = []
+        seen_in_batch: set[str] = set()
         for job in top_jobs:
             sig = job_signature(job)
+            if sig in seen_in_batch:
+                log.info(
+                    "Intra-batch signature-dup — skipping duplicate alert for %s",
+                    job.get("url", "?"),
+                )
+                continue
             first_url = sig_store.signature_notified(sig)
             if first_url:
                 log.info(
@@ -402,6 +429,7 @@ def send_notifications(jobs: list[dict], db: SupabaseClient | None = None, campa
                     first_url, job.get("url", "?"),
                 )
                 continue
+            seen_in_batch.add(sig)
             unique_jobs.append(job)
 
         if not unique_jobs:
@@ -414,12 +442,12 @@ def send_notifications(jobs: list[dict], db: SupabaseClient | None = None, campa
         secondary = campaign.get("secondary_lane_enabled", False)
         research_candidates = [
             j for j in top_jobs
-            if j.get("score", 0) >= settings.research_score_threshold
+            if (j.get("score") or 0) >= settings.research_score_threshold
             and (j.get("lane") == "edexcel_only"
                  or (j.get("lane") == "curriculum_adjacent" and secondary))
         ]
     else:
-        research_candidates = [j for j in top_jobs if j.get("score", 0) >= settings.research_score_threshold]
+        research_candidates = [j for j in top_jobs if (j.get("score") or 0) >= settings.research_score_threshold]
 
     if research_candidates:
         log.info("Running strategic research for %d high-scoring job(s)...", len(research_candidates))
@@ -456,9 +484,15 @@ def send_notifications(jobs: list[dict], db: SupabaseClient | None = None, campa
     email_ok = send_email_digest(top_jobs)
     log.info("Email digest: %s", "sent" if email_ok else "skipped")
 
-    if db is not None:
-        db.mark_notified([_job_key(j) for j in top_jobs])
+    if tg > 0 or email_ok:
+        if db is not None:
+            db.mark_notified([_job_key(j) for j in top_jobs])
         sig_store.record_signatures(top_jobs, [j.get("url", "") for j in top_jobs])
+    else:
+        log.warning(
+            "No notification channel delivered (%d job(s)) — leaving unnotified so alerts are not lost",
+            len(top_jobs),
+        )
 
 
 def _acquire_pipeline_lock():
@@ -471,12 +505,14 @@ def _acquire_pipeline_lock():
     cannot wedge the scheduler.
     """
     os.makedirs("data", exist_ok=True)
-    handle = open("data/pipeline.lock", "w")
+    handle = open("data/pipeline.lock", "a+")
     try:
         fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         handle.close()
         return None
+    handle.seek(0)
+    handle.truncate()
     handle.write(str(os.getpid()))
     handle.flush()
     return handle
@@ -509,6 +545,7 @@ def _run_pipeline_inner(force_notify: bool = False) -> dict:
     scored = 0
 
     db_available = False
+    db: SupabaseClient | None = None
     try:
         db = SupabaseClient()
         if not db.health_check():
@@ -569,6 +606,9 @@ def _run_pipeline_inner(force_notify: bool = False) -> dict:
 
     except httpx.HTTPError as e:
         log.error("Supabase unreachable — continuing with in-memory scoring: %s", e)
+    finally:
+        if db is not None:
+            db.close()
 
     if not db_available and jobs:
         log.info("Falling back to in-memory scoring for %d jobs...", len(jobs))

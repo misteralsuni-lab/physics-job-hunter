@@ -1,7 +1,5 @@
 import json
 import logging
-import random
-import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Literal
 
@@ -319,7 +317,7 @@ class LLMClient:
             json=body,
             timeout=timeout,
         )
-        if resp.status_code in (401, 404):
+        if resp.status_code in (401, 403, 404, 410, 451):
             return None
         resp.raise_for_status()
         return resp.json()["choices"][0]["message"]["content"]

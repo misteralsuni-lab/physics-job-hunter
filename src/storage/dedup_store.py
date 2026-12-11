@@ -3,7 +3,7 @@ import json
 import logging
 import re
 import sqlite3
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -101,7 +101,8 @@ class DedupStore:
     def cache_jobs(self, jobs: list[dict[str, Any]]):
         for job in jobs:
             self._conn.execute(
-                "INSERT OR REPLACE INTO job_cache (url, data) VALUES (?, ?)",
+                """INSERT INTO job_cache (url, data) VALUES (?, ?)
+                   ON CONFLICT(url) DO UPDATE SET data = excluded.data""",
                 (job["url"], json.dumps(job, default=str)),
             )
         self.mark_seen([j["url"] for j in jobs])
@@ -146,7 +147,9 @@ class DedupStore:
                            window_days: int = SIGNATURE_REPOST_TTL_DAYS) -> str | None:
         """Return the first-notified URL if the signature was recorded within
         ``window_days`` (the re-post TTL); None otherwise."""
-        cutoff = (datetime.now() - timedelta(days=window_days)).isoformat(timespec="seconds")
+        # SQLite datetime('now') is UTC with a space separator ("YYYY-MM-DD HH:MM:SS").
+        # Match that exact format in UTC so string comparison is timezone- and separator-safe.
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=window_days)).strftime("%Y-%m-%d %H:%M:%S")
         row = self._conn.execute(
             "SELECT first_url FROM notified_signatures WHERE signature = ? AND first_notified >= ?",
             (signature, cutoff),
@@ -166,14 +169,19 @@ class DedupStore:
         return cur.rowcount > 0
 
     def record_signature(self, signature: str, url: str):
+        now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
         self._conn.execute(
-            "INSERT OR IGNORE INTO notified_signatures (signature, first_url) VALUES (?, ?)",
-            (signature, url),
+            """INSERT INTO notified_signatures (signature, first_notified, first_url)
+               VALUES (?, ?, ?)
+               ON CONFLICT(signature) DO UPDATE SET
+                   first_notified = excluded.first_notified,
+                   first_url = excluded.first_url""",
+            (signature, now_utc, url),
         )
         self._conn.commit()
 
     def record_signatures(self, jobs: list[dict[str, Any]], urls: list[str]):
-        for job, url in zip(jobs, urls):
+        for job, url in zip(jobs, urls, strict=False):
             self.record_signature(job_signature(job), url)
 
     def backfill_signatures(self, jobs: list[dict[str, Any]]):

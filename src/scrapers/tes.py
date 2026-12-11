@@ -3,6 +3,7 @@ import logging
 import re
 from urllib.parse import quote
 
+import httpx
 from bs4 import BeautifulSoup
 
 from src.scrapers.base import BaseScraper
@@ -72,6 +73,9 @@ class TESScraper(BaseScraper):
 
     MAX_PAGES = 20
 
+    _IMPERSONATE_TARGETS = ("chrome136", "chrome124")
+    _target_countries_cache: list[str] | None = None
+
     def fetch(self, path: str) -> BeautifulSoup:
         """Fetch through curl_cffi's Chrome TLS fingerprint.
 
@@ -80,6 +84,11 @@ class TESScraper(BaseScraper):
         no ``__NEXT_DATA__``.  The challenge is fingerprint-based: the same
         URL returns the real page when the TLS/HTTP2 handshake looks like
         Chrome, no JS execution required.
+
+        Transient network / HTTP 429/5xx errors are translated to httpx
+        exceptions so ``fetch_with_retry()`` retries via curl_cffi rather
+        than immediately falling back to plain httpx (which hits the JS
+        challenge and returns 0 jobs).
         """
         try:
             from curl_cffi import requests as curl_requests  # type: ignore[import-not-found]
@@ -87,14 +96,40 @@ class TESScraper(BaseScraper):
             return super().fetch(path)
 
         url = self.absolute_url(path)
-        try:
-            resp = curl_requests.get(
-                url, impersonate="chrome136", timeout=40, allow_redirects=True,
+        resp = None
+        last_impersonate_err: Exception | None = None
+        for target in self._IMPERSONATE_TARGETS:
+            try:
+                resp = curl_requests.get(
+                    url, impersonate=target, timeout=40, allow_redirects=True,
+                )
+                break
+            except Exception as exc:
+                msg = str(exc).lower()
+                if "impersonat" in msg or "not supported" in msg:
+                    last_impersonate_err = exc
+                    continue
+                if "timeout" in msg or "timed out" in msg:
+                    raise httpx.TimeoutException(str(exc)) from exc
+                raise httpx.TransportError(str(exc)) from exc
+
+        if resp is None:
+            log.warning(
+                "[tes] curl_cffi impersonation unavailable (%s) — falling back to httpx",
+                last_impersonate_err,
             )
-            resp.raise_for_status()
-        except Exception as exc:
-            log.warning("[tes] curl_cffi fetch failed (%s) — falling back to httpx", exc)
             return super().fetch(path)
+
+        if resp.status_code >= 400:
+            req = httpx.Request("GET", url)
+            hx_resp = httpx.Response(
+                resp.status_code,
+                headers=dict(resp.headers),
+                request=req,
+            )
+            raise httpx.HTTPStatusError(
+                f"TES HTTP {resp.status_code}", request=req, response=hx_resp
+            )
 
         if "Client Challenge" in resp.text[:4000]:
             log.warning("[tes] client challenge persisted — falling back to httpx")
@@ -109,7 +144,14 @@ class TESScraper(BaseScraper):
             prev_new = 0
             for page in range(1, self.MAX_PAGES + 1):
                 path = f"/jobs/search?keywords={quote(term)}&location=International&page={page}"
-                soup = self.fetch_with_retry(path)
+                try:
+                    soup = self.fetch_with_retry(path)
+                except Exception as exc:
+                    log.warning(
+                        "[tes] term=%r page=%d failed (%s) — stopping this term",
+                        term, page, exc,
+                    )
+                    break
                 jobs = self._extract_from_json(soup)
 
                 new = 0
@@ -279,11 +321,13 @@ class TESScraper(BaseScraper):
             return alias
 
         # 3. Already a target country under any spelling.
-        try:
-            with open("data/profile.json") as f:
-                targets = json.load(f).get("target_countries", [])
-        except (OSError, json.JSONDecodeError):
-            targets = []
+        if cls._target_countries_cache is None:
+            try:
+                with open("data/profile.json") as f:
+                    cls._target_countries_cache = json.load(f).get("target_countries", [])
+            except (OSError, json.JSONDecodeError):
+                cls._target_countries_cache = []
+        targets = cls._target_countries_cache
         target_lookup = {t.lower(): t for t in targets}
         if last.lower() in target_lookup:
             return target_lookup[last.lower()]

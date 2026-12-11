@@ -98,19 +98,22 @@ class SupabaseClient:
         write failed and the jobs were diverted to the local SQLite cache.
         Raises :class:`httpx.HTTPError` only if the entire batch fails.
         """
-        rows = []
+        rows_by_url: dict[str, dict[str, Any]] = {}
         now = datetime.now(timezone.utc).isoformat()
         # Skip the column once we know it is absent, so a missing migration
         # costs nothing after the first probe.
         stamp = self._supports_last_seen is not False
         for job in jobs:
+            url = job.get("url")
+            if not url:
+                continue
             cd = job.get("closing_date")
             if cd == "" or cd is None:
                 cd_val = None
             else:
                 cd_val = cd
-            rows.append({
-                "url": job["url"],
+            row = {
+                "url": url,
                 "title": job.get("title", ""),
                 "school": job.get("school", ""),
                 "country": job.get("country", ""),
@@ -123,10 +126,12 @@ class SupabaseClient:
                 "closing_date": cd_val,
                 "source": job.get("source", ""),
                 "raw_json": job,
-            })
+            }
             if stamp:
-                rows[-1]["last_seen"] = now
+                row["last_seen"] = now
+            rows_by_url[url] = row
 
+        rows = list(rows_by_url.values())
         if not rows:
             return 0
 
@@ -241,7 +246,7 @@ class SupabaseClient:
 
     def get_recent(self, days: int = 1) -> list[dict[str, Any]]:
         try:
-            since = date.today().isoformat()
+            since = (date.today() - timedelta(days=days)).isoformat()
             result = self.client.table("job_listings").select("*").gte("created_at", since).execute()
             return result.data
         except httpx.HTTPError as e:

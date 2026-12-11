@@ -1,4 +1,8 @@
+import logging
+
 from src.scrapers.base import BaseScraper
+
+log = logging.getLogger(__name__)
 
 
 class LibyanJobsScraper(BaseScraper):
@@ -11,8 +15,17 @@ class LibyanJobsScraper(BaseScraper):
 
         for page_num in range(1, 4):
             path = f"/jobs/page/{page_num}/" if page_num > 1 else "/jobs/"
-            soup = self.fetch_with_retry(path)
+            try:
+                soup = self.fetch_with_retry(path)
+            except Exception as exc:
+                log.warning(
+                    "[libyanjobs] page %s failed (%s) — stopping pagination",
+                    page_num, exc,
+                )
+                break
             jobs = self._extract_jobs(soup)
+            if not jobs:
+                break
 
             for j in jobs:
                 url = j.get("url", "")
