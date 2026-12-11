@@ -59,6 +59,7 @@ def test_prefilter_rejects_excluded_boards_and_non_teachers():
         {"title": "Physics Technician", "subject": ["Physics"], "curriculum": []},
         {"title": "Lead Teacher of Biology", "subject": ["Biology"], "curriculum": ["IGCSE"]},
         {"title": "Director of Physics", "subject": ["Physics"], "curriculum": []},
+        {"title": "Medical Physics and Clinical Support Specialist", "subject": ["Physics"], "curriculum": []},
     ]
     for job in rejected:
         assert _is_relevant(job) is False, f"Expected rejected: {job}"

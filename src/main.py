@@ -122,6 +122,9 @@ _NON_TEACHER_ROLES = frozenset({
     "director of", "manager", "administrator",
     # Higher-ed / non-target-school roles
     "lecturer", "university", "researcher", "postdoc", "professor",
+    # Corporate medical-physics roles (added after the Accuray
+    # "Medical Physics and Clinical Support Specialist" listing)
+    "medical physics", "medical physicist", "clinical support",
     # "TA" / stand-alone abbreviations (substring " ta " or leading "ta ")
     # Caught implicitly by "teaching assistant" mostly; "TAs" form
     # rarely appears and is not worth a long phrase.
